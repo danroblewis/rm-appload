@@ -2,6 +2,9 @@
 #include "fbmanagement.h"
 #include "log.h"
 
+#include <algorithm>
+#include <cmath>
+
 void FBController::setFramebufferID(int fbId){
     if(framebufferID != fbId){
         QDEBUG << "Re-register framebuffer " << framebufferID << "as" << fbId;
@@ -46,6 +49,9 @@ void FBController::paint(QPainter *painter) {
         }
         if(allowScaling && fillMode != Pad) {
             QRect rect = translateToCounteractRotation(convertQTFBRectToScreen(image()->rect()));
+            // Nearest neighbour is only right for whole multiples; otherwise it drops or doubles rows of the text.
+            bool wholeMultiple = rect.width() % image()->width() == 0 && rect.height() % image()->height() == 0;
+            painter->setRenderHint(QPainter::SmoothPixmapTransform, !wholeMultiple);
             painter->drawImage(rect, *image(), image()->rect());
         } else {
             float _width = width(), _height = height();
@@ -88,7 +94,7 @@ void FBController::markedUpdate(const QRect &rect) {
     }
 
     if(image()) {
-        auto updateRect = convertQTFBRectToScreen(rect).adjusted(0, 0, 1, 1);
+        auto updateRect = convertQTFBRectToScreen(rect).adjusted(-1, -1, 2, 2);
         QTransform rotate;
         switch(fbRotation) {
             case Deg0: break;
@@ -108,7 +114,7 @@ void FBController::markedUpdate(const QRect &rect) {
     }
 }
 
-std::optional<QPoint> FBController::convertPointToQTFBPixels(const QPointF &input) {
+std::optional<QPoint> FBController::convertPointToQTFBPixels(const QPointF &input, bool clamp) {
     QRect imgRect = image()->rect();
     QRect fbRect = convertQTFBRectToScreen(imgRect);
     if(fbRotation == Deg90L || fbRotation == Deg90R) {
@@ -117,7 +123,7 @@ std::optional<QPoint> FBController::convertPointToQTFBPixels(const QPointF &inpu
 
     QTransform transform;
     QPolygon rotatedImgPoly;
-    if(!fbRect.contains(input.toPoint())) return {};
+    if(!clamp && !fbRect.contains(input.toPoint())) return {};
 
     switch(fbRotation) {
         case Deg0:
@@ -143,7 +149,8 @@ std::optional<QPoint> FBController::convertPointToQTFBPixels(const QPointF &inpu
             break;
     }
     if(QTransform::quadToQuad(QPolygon(fbRect), rotatedImgPoly, transform)) {
-        return transform.map(input).toPoint();
+        QPoint point = transform.map(input).toPoint();
+        return QPoint(std::clamp(point.x(), 0, imgRect.width() - 1), std::clamp(point.y(), 0, imgRect.height() - 1));
     }
     return {};
 }
@@ -178,6 +185,18 @@ QRect FBController::convertQTFBRectToScreen(const QRect &input) {
             );
         }
 
+        if(fillMode == Sharp) {
+            float scale = std::min(screenWidth / fbWidth, screenHeight / fbHeight);
+            if(scale >= 1) scale = std::floor(scale);
+            int left = (screenWidth - fbWidth * scale) / 2, top = (screenHeight - fbHeight * scale) / 2;
+            return QRect(
+                left + (int) std::floor(input.left() * scale),
+                top + (int) std::floor(input.top() * scale),
+                std::ceil(input.width() * scale),
+                std::ceil(input.height() * scale)
+            );
+        }
+
         float fbAspectRatio = (float)fbWidth / fbHeight;
         bool  widthOrHeight = fbAspectRatio > (float)screenWidth / screenHeight;
 
@@ -209,7 +228,9 @@ QRect FBController::convertQTFBRectToScreen(const QRect &input) {
 void FBController::mouseEvent(QMouseEvent *me, int inputType) {
     if(framebufferID != -1 && !me->points().isEmpty() && image()) {
         const QEventPoint &point = me->points()[0];
-        if(auto conv = convertPointToQTFBPixels(point.position())) {
+        // A stroke that leaves the image goes on along its edge, so that the client always sees it end.
+        if(auto conv = convertPointToQTFBPixels(point.position(), penDown)) {
+            penDown = inputType == INPUT_PEN_PRESS || (penDown && inputType == INPUT_PEN_UPDATE);
             qtfb::UserInputContents packet {
                 .inputType = inputType,
                 .devId = 0, // TODO - differentiate between pen / eraser.
@@ -279,7 +300,7 @@ void FBController::touchEvent(QTouchEvent *me) {
         for(const QEventPoint& point : me->points()) {
             int x = 0, y = 0;
 
-            if(auto conv = convertPointToQTFBPixels(point.position())) {
+            if(auto conv = convertPointToQTFBPixels(point.position(), true)) {
                 x = conv.value().x();
                 y = conv.value().y();
             }

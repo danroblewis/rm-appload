@@ -48,6 +48,7 @@ namespace appload::library {
         QString getAppName() const;
         qint64 launch(int qtfbKey, QStringList extraArgs, QMap<QString, QString> extraEnv) const;
         bool isQTFB() const;
+        bool fillsScreen() const;
         float aspectRatio() const;
         bool disablesWindowedMode() const;
         bool supportsVirtualKeyboard() const;
@@ -66,6 +67,7 @@ namespace appload::library {
         QStringList args;
         std::map<QString, QString> environment;
         bool _isQTFB;
+        bool _fillsScreen;
         float _aspectRatio;
         bool _disablesWindowedMode;
         bool _supportsRotation;

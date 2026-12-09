@@ -52,6 +52,11 @@ void appload::library::ExternalApplication::parseManifest() {
 
     // Optional:
     _isQTFB = jsonObject.value("qtfb").toBool(false);
+    QString scaling = jsonObject.value("scaling").toString("sharp").toLower();
+    if(scaling != "sharp" && scaling != "fit") {
+        qWarning() << "Invalid scaling defined in manifest " << filePath << ": " << scaling;
+    }
+    _fillsScreen = scaling == "fit";
     _supportsRotation = jsonObject.value("supportsRotation").toBool(false);
     _disablesWindowedMode = jsonObject.value("disablesWindowedMode").toBool(false);
     bool supportsVirtualKeyboard = jsonObject.value("supportsVirtualKeyboard").toBool(false);
@@ -134,6 +139,10 @@ QString appload::library::ExternalApplication::getAppName() const {
 
 bool appload::library::ExternalApplication::isQTFB() const {
     return _isQTFB;
+}
+
+bool appload::library::ExternalApplication::fillsScreen() const {
+    return _fillsScreen;
 }
 
 bool appload::library::ExternalApplication::disablesWindowedMode() const {

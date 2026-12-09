@@ -55,7 +55,8 @@ public:
         Stretch,
         PreserveAspectFit,
         PreserveAspectCrop,
-        Pad
+        Pad,
+        Sharp // Centered, one to one or at the largest whole multiple that fits. Shrunk only if it doesn't fit.
     };
     Q_ENUMS(FillMode)
 
@@ -85,7 +86,8 @@ public:
     std::vector<struct qtfb::DeviceStateChangedContents> buildInitialStatePackets();
     void setFbRotation(Rotation rotation);
 
-    std::optional<QPoint> convertPointToQTFBPixels(const QPointF &input);
+    // With clamp, a point outside of the image gives the nearest point in it.
+    std::optional<QPoint> convertPointToQTFBPixels(const QPointF &input, bool clamp = false);
     QRect convertQTFBRectToScreen(const QRect &input);
     QRect translateToCounteractRotation(const QRect &input);
 

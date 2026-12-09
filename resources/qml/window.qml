@@ -24,6 +24,7 @@ FocusScope {
 
     property alias appName: _appName.text
     property bool supportsScaling: false
+    property bool fillsScreen: false
     property var qtfbKey: -1
     property int appPid: -1
     property bool minimized: false
@@ -406,7 +407,7 @@ FocusScope {
 
             visible: qtfbKey != -1
             allowScaling: true
-            fillMode: FBController.PreserveAspectFit
+            fillMode: root.fillsScreen ? FBController.PreserveAspectFit : FBController.Sharp
             framebufferID: qtfbKey
             focus: qtfbKey != -1
 

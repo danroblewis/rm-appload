@@ -32,6 +32,7 @@ class AppLoadApplication : public QObject {
     Q_PROPERTY(float aspectRatio READ aspectRatio CONSTANT)
     Q_PROPERTY(int width READ width CONSTANT)
     Q_PROPERTY(bool disablesWindowedMode READ disablesWindowedMode CONSTANT)
+    Q_PROPERTY(bool fillsScreen READ fillsScreen CONSTANT) // QTFB only: scale the framebuffer to fit, rather than one to one
     Q_PROPERTY(const appload::vk::Layout *const virtualKeyboardLayout READ virtualKeyboardLayout CONSTANT)
 
 public:
@@ -48,6 +49,7 @@ public:
         float aspectRatio,
         int width,
         bool disablesWindowedMode,
+        bool fillsScreen,
         const appload::vk::Layout *vkLayout,
         QObject *parent = nullptr
     ):
@@ -62,6 +64,7 @@ public:
         _aspectRatio(aspectRatio),
         _width(width),
         _disablesWindowedMode(disablesWindowedMode),
+        _fillsScreen(fillsScreen),
         _virtualKeyboardLayout(vkLayout) {}
     AppLoadApplication(
         const AppLoadApplication &other,
@@ -78,6 +81,7 @@ public:
         _aspectRatio(other._aspectRatio),
         _width(other._width),
         _disablesWindowedMode(other._disablesWindowedMode),
+        _fillsScreen(other._fillsScreen),
         _virtualKeyboardLayout(other._virtualKeyboardLayout) {}
 
     QString id() const { return _id; }
@@ -91,6 +95,7 @@ public:
     bool canHaveMultipleFrontends() const { return _canHaveMultipleFrontends; }
     int externalType() const { return _externalType; }
     bool disablesWindowedMode() const { return _disablesWindowedMode; }
+    bool fillsScreen() const { return _fillsScreen; }
 
 private:
     QString _id;
@@ -104,6 +109,7 @@ private:
     float _aspectRatio;
     int _width;
     bool _disablesWindowedMode;
+    bool _fillsScreen;
     appload::vk::Layout const *_virtualKeyboardLayout;
 };
 
@@ -172,6 +178,7 @@ public:
                                                         entry.second->aspectRatio(),
                                                         entry.second->width(),
                                                         false,
+                                                        false,
                                                         NULL,
                                                         this));
         }
@@ -186,6 +193,7 @@ public:
                                                         entry.second->aspectRatio(),
                                                         0, // Let QTFB do the scaling here.
                                                         entry.second->disablesWindowedMode(),
+                                                        entry.second->fillsScreen(),
                                                         entry.second->getVirtualKeyboardLayout(),
                                                         this));
         }

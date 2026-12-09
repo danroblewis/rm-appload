@@ -103,6 +103,7 @@ The `external.manifest.json` file has the following properties:
 - args: A list of strings - the arguments that will be passed to the executable
 - qtfb: Boolean - whether or not to allocate a QTFB framebuffer for the application. The framebuffer's ID will be passed as the envvar `QTFB_KEY` to the application
 - disablesWindowedMode: Boolean - set to true to disable windowed mode for this particular application
+- scaling: 'sharp' (default) | 'fit' - how a QTFB framebuffer of another size than the window is shown. Sharp: centered, one to one, or at the largest whole multiple that fits (and shrunk, smoothly, only if it doesn't fit). Fit: scaled to fill the window, keeping its aspect ratio, which makes rM1 / rM2 applications 15% bigger and a little blurry on the rMPP
 - aspectRatio: 'auto' (default) | 'original' | 'move' | float - see description in the "Applications' format" section
 
 ## Launching applications programmatically

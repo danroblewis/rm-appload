@@ -15,6 +15,14 @@ Rectangle {
 
     readonly property int minimumResolutionWidth: 400
 
+    // Sizes in pixels, the same as in xochitl's own UI (its Values.qml): it doesn't scale with the device either.
+    readonly property int titleFontSize: 36
+    readonly property int buttonFontSize: 28
+    readonly property int labelFontSize: 25
+    readonly property int buttonHeight: 80
+    readonly property int buttonIconSize: 40
+    readonly property int appIconSize: 100
+
     signal requestClose
 
     AppLoadLibrary {
@@ -53,6 +61,7 @@ Rectangle {
 
             win.appName = modelData.name;
             win.supportsScaling = modelData.supportsScaling;
+            win.fillsScreen = modelData.fillsScreen;
             win.supportsRotation = modelData.supportsRotation;
             win.virtualKeyboardLayout = modelData.virtualKeyboardLayout;
             win.disablesWindowedMode = modelData.disablesWindowedMode;
@@ -124,11 +133,11 @@ Rectangle {
             height: 100
 
             Rectangle {
-                anchors.topMargin: 25
+                anchors.topMargin: 10
                 anchors.leftMargin: 25
                 anchors.top: parent.top
                 anchors.left: parent.left
-                height: 60
+                height: _appLoadView.buttonHeight
                 width: 250
 
                 MouseArea {
@@ -141,26 +150,27 @@ Rectangle {
                 Image {
                     id: arrowBack
                     source: "qrc:/appload/icons/exit"
-                    sourceSize.width: 60
-                    sourceSize.height: 60
+                    sourceSize.width: _appLoadView.buttonIconSize
+                    sourceSize.height: _appLoadView.buttonIconSize
+                    anchors.verticalCenter: parent.verticalCenter
                     anchors.left: parent.left
                 }
                 Text {
                     anchors.left: arrowBack.right
                     anchors.leftMargin: 10
                     anchors.verticalCenter: parent.verticalCenter
-                    font.pointSize: 24
+                    font.pixelSize: _appLoadView.buttonFontSize
                     text: qsTr("Back")
                 }
             }
 
             Rectangle {
                 id: refreshButton
-                anchors.topMargin: 25
+                anchors.topMargin: 10
                 anchors.rightMargin: 25
                 anchors.top: parent.top
                 anchors.right: parent.right
-                height: 60
+                height: _appLoadView.buttonHeight
                 width: 250
                 property string reloadIconSource: "qrc:/appload/icons/reload"
 
@@ -182,15 +192,16 @@ Rectangle {
                 Image {
                     id: reloadIcon
                     source: refreshButton.reloadIconSource
-                    sourceSize.width: 60
-                    sourceSize.height: 60
+                    sourceSize.width: _appLoadView.buttonIconSize
+                    sourceSize.height: _appLoadView.buttonIconSize
+                    anchors.verticalCenter: parent.verticalCenter
                     anchors.right: parent.right
                 }
                 Text {
                     anchors.right: reloadIcon.left
                     anchors.rightMargin: 10
                     anchors.verticalCenter: parent.verticalCenter
-                    font.pointSize: 24
+                    font.pixelSize: _appLoadView.buttonFontSize
                     text: qsTr("Reload")
                 }
             }
@@ -198,7 +209,7 @@ Rectangle {
             Text {
                 anchors.fill: parent
                 text: "AppLoad"
-                font.pointSize: 40
+                font.pixelSize: _appLoadView.titleFontSize
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
             }
@@ -211,8 +222,8 @@ Rectangle {
             height: parent.height - 100
             id: gridView
             model: library.applications
-            cellWidth: 200 + 20
-            cellHeight: 200 + 20
+            cellWidth: 180 + 20
+            cellHeight: 180 + 20
             interactive: false
 
             delegate: Rectangle {
@@ -227,8 +238,12 @@ Rectangle {
                     anchors.margins: 10
                     id: appIcon
                     source: modelData.icon
-                    width: 150
-                    height: 150
+                    width: _appLoadView.appIconSize
+                    height: _appLoadView.appIconSize
+                    sourceSize.width: _appLoadView.appIconSize
+                    sourceSize.height: _appLoadView.appIconSize
+                    fillMode: Image.PreserveAspectFit
+                    smooth: true
                 }
 
                 Text {
@@ -239,7 +254,8 @@ Rectangle {
                     horizontalAlignment: Text.AlignHCenter
                     anchors.topMargin: 5
                     text: modelData.name
-                    font.pointSize: 24
+                    font.pixelSize: _appLoadView.labelFontSize
+                    maximumLineCount: 2
                     elide: Text.ElideRight
                 }
 
