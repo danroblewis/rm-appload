@@ -18,3 +18,4 @@ examples/appload/full/output/
 examples/appload/full/output-rmpp/
 examples/appload/full/output-rm/
 **/target/
+/build-paperpro/
