@@ -5,7 +5,8 @@
 void FBController::setFramebufferID(int fbId){
     if(framebufferID != fbId){
         QDEBUG << "Re-register framebuffer " << framebufferID << "as" << fbId;
-        qtfb::management::unregisterController(framebufferID);
+        qtfb::management::unregisterController(framebufferID, this);
+        framebuffer.reset();
     }
     framebufferID = fbId;
     qtfb::management::registerController(fbId, QPointer(this));
@@ -23,14 +24,13 @@ void FBController::setActive(bool active){
 }
 
 FBController::~FBController(){
-    qtfb::management::unregisterController(framebufferID);
+    qtfb::management::unregisterController(framebufferID, this);
 }
 
 void FBController::paint(QPainter *painter) {
-    isMidPaint = true;
     QDEBUG << "FB Repaint triggered for " << framebufferID << ". Status: " << _active;
     // Do we have an SHM associated?
-    if(this->image && this->_active) {
+    if(image() && this->_active) {
         // Cool. Paint it.
         switch(fbRotation) {
             case Deg0: break;
@@ -45,13 +45,13 @@ void FBController::paint(QPainter *painter) {
                 break;
         }
         if(allowScaling && fillMode != Pad) {
-            QRect rect = translateToCounteractRotation(convertQTFBRectToScreen(image->rect()));
-            painter->drawImage(rect, *image, image->rect());
+            QRect rect = translateToCounteractRotation(convertQTFBRectToScreen(image()->rect()));
+            painter->drawImage(rect, *image(), image()->rect());
         } else {
             float _width = width(), _height = height();
             if(fbRotation == Deg90L || fbRotation == Deg90R)
                 std::swap(_width, _height);
-            painter->drawImage(translateToCounteractRotation(QRect(QPoint((_width - image->width()) / 2, (_height - image->height()) / 2), image->size())), *image);
+            painter->drawImage(translateToCounteractRotation(QRect(QPoint((_width - image()->width()) / 2, (_height - image()->height()) / 2), image()->size())), *image());
         }
     } else {
         /*
@@ -65,34 +65,29 @@ void FBController::paint(QPainter *painter) {
         painter->drawText(rect, "Unbound Framebuffer " + QString::number(framebufferID), Qt::AlignCenter | Qt::AlignTop);
         */
     }
-    isMidPaint = false;
 }
 
-void FBController::associateSHM(QImage *image) {
-    this->image = image;
+void FBController::associateSHM(std::shared_ptr<qtfb::SharedFramebuffer> newFramebuffer) {
+    // Input events, painting and QML all use the image on the GUI thread, so only that thread may replace it.
+    // The old framebuffer is freed here too, once nothing can be using it.
     int key = framebufferID;
-    QMetaObject::invokeMethod(this, [this, key]() {
-        if(!qtfb::management::isControllerAssociated(key)) {
-            // The framebuffer connection was terminated as we were
-            // waiting for the event loop to process this request.
-            this->image = nullptr;
-            this->setActive(false);
-            return;
-        }
-        this->setActive(this->image != nullptr);
+    QMetaObject::invokeMethod(this, [this, key, newFramebuffer]() {
+        if(key != framebufferID) return; // Re-registered under a different ID since.
+        activeTouches.clear();
+        penDown = false;
+        framebuffer = newFramebuffer;
+        setActive(framebuffer != nullptr);
     }, Qt::QueuedConnection);
 }
 
 void FBController::markedUpdate(const QRect &rect) {
-    isMidPaint = true;
-
     if(!rect.isValid()) {
         // invalid rect means complete update
         update(rect);
         return;
     }
 
-    if(image) {
+    if(image()) {
         auto updateRect = convertQTFBRectToScreen(rect).adjusted(0, 0, 1, 1);
         QTransform rotate;
         switch(fbRotation) {
@@ -114,7 +109,7 @@ void FBController::markedUpdate(const QRect &rect) {
 }
 
 std::optional<QPoint> FBController::convertPointToQTFBPixels(const QPointF &input) {
-    QRect imgRect = image->rect();
+    QRect imgRect = image()->rect();
     QRect fbRect = convertQTFBRectToScreen(imgRect);
     if(fbRotation == Deg90L || fbRotation == Deg90R) {
         fbRect = QRect(fbRect.y(), fbRect.x(), fbRect.height(), fbRect.width());
@@ -171,15 +166,15 @@ QRect FBController::convertQTFBRectToScreen(const QRect &input) {
 
     QRect beforeRotation;
     if(allowScaling && fillMode != Pad) {
-        int fbWidth = image->width();
-        int fbHeight = image->height();
+        int fbWidth = image()->width();
+        int fbHeight = image()->height();
 
         if(fillMode == Stretch) {
             return QRect(
-                (input.left() * screenWidth) / image->width(),
-                (input.top() * screenHeight) / image->height(),
-                (input.width() * screenWidth) / image->width(),
-                (input.height() * screenHeight) / image->height()
+                (input.left() * screenWidth) / image()->width(),
+                (input.top() * screenHeight) / image()->height(),
+                (input.width() * screenWidth) / image()->width(),
+                (input.height() * screenHeight) / image()->height()
             );
         }
 
@@ -207,12 +202,12 @@ QRect FBController::convertQTFBRectToScreen(const QRect &input) {
             );
         }
     } else {
-        return input.translated((screenWidth - image->width()) / 2, (screenHeight - image->height()) / 2);
+        return input.translated((screenWidth - image()->width()) / 2, (screenHeight - image()->height()) / 2);
     }
 }
 
 void FBController::mouseEvent(QMouseEvent *me, int inputType) {
-    if(framebufferID != -1 && !me->points().isEmpty() && image) {
+    if(framebufferID != -1 && !me->points().isEmpty() && image()) {
         const QEventPoint &point = me->points()[0];
         if(auto conv = convertPointToQTFBPixels(point.position())) {
             qtfb::UserInputContents packet {
@@ -262,7 +257,7 @@ void FBController::virtualKeyboardKeyUp(int key) {
 }
 
 void FBController::touchEvent(QTouchEvent *me) {
-    if(framebufferID != -1 && image) {
+    if(framebufferID != -1 && image()) {
         if(me->type() == QEvent::TouchBegin && !activeTouches.empty()) {
             QDEBUG << "QTFB releasing" << activeTouches.size() << "stale touch points";
             releaseAllTouches();
@@ -371,10 +366,10 @@ void FBController::setRefreshMode(int rm) {
 }
 
 QSize FBController::framebufferSize() const {
-    if(image == nullptr) {
+    if(image() == nullptr) {
         return QSize();
     }
-    return image->size();
+    return image()->size();
 }
 
 qtfb::DeviceStateChangedContents FBController::formRotationChangePacket() {

@@ -24,17 +24,10 @@
 namespace qtfb::management {
     class ClientBackend {
     public:
-        int shmFD = -1;
-        int shmKey = -1;
-        unsigned char *shm = NULL;
-        unsigned char *translationShm = NULL;
-        QImage *image = NULL;
+        std::shared_ptr<SharedFramebuffer> framebuffer;
         int shmType = -1;
-        size_t shmSize = 0;
 
         std::vector<class ClientConnection *> connections;
-
-        ~ClientBackend();
     };
 
     class ClientConnection {
@@ -47,8 +40,7 @@ namespace qtfb::management {
     static std::map<FBKey, ClientBackend*> connections;
 
     void registerController(FBKey key, QPointer<FBController> controller);
-    void unregisterController(FBKey key);
-    bool isControllerAssociated(FBKey key);
+    void unregisterController(FBKey key, const FBController *controller);
 
     void forwardUserInput(qtfb::FBKey key, const struct qtfb::UserInputContents &input);
     void sendDeviceStateChange(qtfb::FBKey key, const struct qtfb::DeviceStateChangedContents & message);

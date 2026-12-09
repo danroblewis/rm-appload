@@ -3,6 +3,9 @@
 #include "common.h"
 #include <iostream>
 #include <mutex>
+#include <chrono>
+#include <functional>
+#include <future>
 /*
 My implementation of the shared QT-framebuffer idea works by:
 - Having all the clients communicate with the server via a UNIX socket, which governs
@@ -20,14 +23,18 @@ My implementation of the shared QT-framebuffer idea works by:
   detach everything.
 */
 
+// Guards `connections` and `framebuffers`. A controller unregisters itself (taking this) before it's destroyed, so
+// a controller found in `framebuffers` stays alive for as long as this is held.
+// Never wait for the GUI thread while holding it: the GUI thread takes it too.
 static std::mutex globalBackendsListMutex;
 #define SYNCHRONIZE const std::lock_guard<std::mutex> __lock(globalBackendsListMutex)
 
 // Never wait for messages to come through. Not all clients have to be actively waiting for new input.
 // If the socket's buffer was to overflow, simply drop the message.
-#define SEND(message) send(connection->clientFD, &message, sizeof(message), MSG_DONTWAIT)
+#define SEND(message) send(connection->clientFD, &message, sizeof(message), MSG_DONTWAIT | MSG_NOSIGNAL)
 
-void tryToMatchUp(qtfb::FBKey key){
+// Needs globalBackendsListMutex.
+static void tryToMatchUp(qtfb::FBKey key){
     // Try to find the client in the clients' list
     if(qtfb::management::connections.find(key) == qtfb::management::connections.end()) {
         return; // Client not found
@@ -38,11 +45,11 @@ void tryToMatchUp(qtfb::FBKey key){
     // Both of them found! Assign one to another.
     qtfb::management::ClientBackend *backend = qtfb::management::connections[key];
     QPointer<FBController> controller = qtfb::management::framebuffers[key];
-    if(backend->shm == NULL || controller.isNull()){
+    if(!backend->framebuffer || controller.isNull()){
         CERR << "Invalid state: Cannot have an partially-associated connection in the connections map!" << std::endl;
         return;
     }
-    controller->associateSHM(backend->image);
+    controller->associateSHM(backend->framebuffer);
     CERR << "Associated backend <==> framebuffer " << key << std::endl;
     // On assoc. inform all potential clients what the current system state is.
     for(const auto &ref : controller->buildInitialStatePackets()) {
@@ -58,6 +65,7 @@ void tryToMatchUp(qtfb::FBKey key){
 
 void qtfb::management::registerController(FBKey key, QPointer<FBController> controller) {
     if(key == -1) return;
+    SYNCHRONIZE;
     if(qtfb::management::framebuffers.find(key) != qtfb::management::framebuffers.end()) {
         CERR << "Violation: Tried to attach to an already defined framebuffer (" << key << "). Please change the framebufferID!" << std::endl;
         return;
@@ -68,14 +76,10 @@ void qtfb::management::registerController(FBKey key, QPointer<FBController> cont
     tryToMatchUp(key);
 }
 
-bool qtfb::management::isControllerAssociated(FBKey key) {
-    auto position = qtfb::management::connections.find(key);
-    return position != qtfb::management::connections.end();
-}
-
-void qtfb::management::unregisterController(FBKey key) {
+void qtfb::management::unregisterController(FBKey key, const FBController *controller) {
+    SYNCHRONIZE;
     auto position = qtfb::management::framebuffers.find(key);
-    if(position != qtfb::management::framebuffers.end()) {
+    if(position != qtfb::management::framebuffers.end() && position->second.data() == controller) {
         qtfb::management::framebuffers.erase(position);
     }
     CERR << "Unregistered framebuffer controller ID: " << key << std::endl;
@@ -119,37 +123,36 @@ static bool createSHM(qtfb::management::ClientBackend *connection, int shmType, 
     }
     CERR << "Client is connecting in " << shmType << " mode. Resolution is set to " << width << "x" << height << std::endl;
 
-    connection->shmSize = shmSize;
-    connection->shmType = shmType;
-    connection->shmKey = rand() & ~0x80000000;
-    FORMAT_SHM(shmText, connection->shmKey);
+    auto framebuffer = std::make_shared<qtfb::SharedFramebuffer>();
+    int shmKey = rand() & ~0x80000000;
+    FORMAT_SHM(shmText, shmKey);
     shm_unlink(shmText);
-    connection->shmFD = shm_open(shmText, O_RDWR | O_CREAT, S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH | S_IWOTH);
-    if(connection->shmFD == -1) {
+    int shmFD = shm_open(shmText, O_RDWR | O_CREAT, S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH | S_IWOTH);
+    if(shmFD == -1) {
         CERR << "Failed to shm_open()!" << std::endl;
         return false;
     }
-    if (ftruncate(connection->shmFD, shmSize) == -1) {
+    framebuffer->key = shmKey; // From here on, the destructor unlinks it.
+    if (ftruncate(shmFD, shmSize) == -1) {
         CERR << "Failed to truncate the file!" << std::endl;
-        shm_unlink(shmText);
+        close(shmFD);
         return false;
     }
-    connection->shm = (unsigned char *) mmap(NULL, shmSize, PROT_READ | PROT_WRITE, MAP_SHARED, connection->shmFD, 0);
-    if(connection->shm == MAP_FAILED) {
+    void *shm = mmap(NULL, shmSize, PROT_READ | PROT_WRITE, MAP_SHARED, shmFD, 0);
+    close(shmFD); // The mapping stays.
+    if(shm == MAP_FAILED) {
         CERR << "Failed to mmap() the SHM for framebuffer!" << std::endl;
-        shm_unlink(shmText);
-        connection->shmFD = -1;
-        connection->shm = NULL;
-        connection->shmSize = 0;
-        connection->shmType = -1;
-        connection->shmKey = -1;
         return false;
     }
+    framebuffer->shm = (unsigned char *) shm;
+    framebuffer->size = shmSize;
     // Clear the framebuffer with white pixels:
-    memset(connection->shm, 0xFF, shmSize);
-    CERR << "Defined SHM (" << shmSize << " bytes) at " << (void *) connection->shm << std::endl;
+    memset(framebuffer->shm, 0xFF, shmSize);
+    CERR << "Defined SHM (" << shmSize << " bytes) at " << shm << std::endl;
     // We have the SHM defined.
-    connection->image = new QImage(connection->shm, width, height, bpl, format, nullptr, nullptr);
+    framebuffer->image = QImage(framebuffer->shm, width, height, bpl, format);
+    connection->shmType = shmType;
+    connection->framebuffer = std::move(framebuffer);
 
     return true;
 }
@@ -184,7 +187,7 @@ static int handleInitialize(qtfb::management::ClientConnection *connection, qtfb
         qtfb::management::ClientBackend *backend = qtfb::management::connections[inbound->init.framebufferKey];
         switch(messageType) {
             case MESSAGE_CUSTOM_INITIALIZE:
-                if(backend->shmType != inbound->customInit.framebufferType || backend->image->width() != inbound->customInit.width || backend->image->height() != inbound->customInit.height) {
+                if(backend->shmType != inbound->customInit.framebufferType || backend->framebuffer->image.width() != inbound->customInit.width || backend->framebuffer->image.height() != inbound->customInit.height) {
                     return RESP_ERR;
                 }
                 break;
@@ -199,8 +202,8 @@ static int handleInitialize(qtfb::management::ClientConnection *connection, qtfb
         qtfb::ServerMessage outbound = {
             .type = MESSAGE_INITIALIZE,
             .init = {
-                .shmKeyDefined = backend->shmKey,
-                .shmSize = backend->shmSize,
+                .shmKeyDefined = backend->framebuffer->key,
+                .shmSize = backend->framebuffer->size,
             },
         };
         SEND(outbound);
@@ -237,8 +240,8 @@ static int handleInitialize(qtfb::management::ClientConnection *connection, qtfb
         qtfb::ServerMessage outbound = {
             .type = MESSAGE_INITIALIZE,
             .init = {
-                .shmKeyDefined = newBackend->shmKey,
-                .shmSize = newBackend->shmSize,
+                .shmKeyDefined = newBackend->framebuffer->key,
+                .shmSize = newBackend->framebuffer->size,
             },
         };
         SEND(outbound);
@@ -277,11 +280,13 @@ static int handleUpdateRegion(QPointer<FBController> controller, qtfb::managemen
     return RESP_OK;
 }
 
+// The consumer runs with globalBackendsListMutex held: it may only queue work for the GUI thread.
 static int invokeOnConnectedFramebuffer(qtfb::management::ClientConnection *connection, std::function<int(QPointer<FBController>)> consumer) {
     if(connection->fbKey == -1){
         CERR << "Cannot update region of an uninitialized connection!" << std::endl;
         return RESP_ERR;
     }
+    SYNCHRONIZE;
     if(qtfb::management::framebuffers.find(connection->fbKey) != qtfb::management::framebuffers.end()) {
         QPointer<FBController> controller = qtfb::management::framebuffers[connection->fbKey];
         if(controller.isNull()) {
@@ -294,9 +299,23 @@ static int invokeOnConnectedFramebuffer(qtfb::management::ClientConnection *conn
     return RESP_OK;
 }
 
-static inline void safetyWaitForEventLoopToCatchUp() {
-    using namespace std::chrono_literals;
-    std::this_thread::sleep_for(1s);
+// Runs `action` on the GUI thread, and waits until it has run, so that the client's next message is handled after it.
+// Gives up waiting after a second, if the GUI thread is that busy.
+static int runOnGUIThreadAndWait(qtfb::management::ClientConnection *connection, std::function<void(FBController *)> action) {
+    auto done = std::make_shared<std::promise<void>>();
+    std::future<void> finished = done->get_future();
+    int status = invokeOnConnectedFramebuffer(connection, [&](QPointer<FBController> controller) {
+        FBController *target = controller.data();
+        // If the controller is destroyed first, Qt drops this call and the promise with it, which also ends the wait.
+        QMetaObject::invokeMethod(target, [target, action, done = std::move(done)]() {
+            action(target);
+            done->set_value();
+        }, Qt::QueuedConnection);
+        return RESP_OK;
+    });
+    done.reset(); // Nothing was queued? Then don't wait for it.
+    finished.wait_for(std::chrono::seconds(1));
+    return status;
 }
 
 static void managementClientThread(int incomingFD) {
@@ -321,27 +340,21 @@ static void managementClientThread(int incomingFD) {
             case MESSAGE_TERMINATE:
                 CERR << "The client requested closing the connection." << std::endl;
                 goto close;
-            case MESSAGE_SET_REFRESH_MODE:
-                status = invokeOnConnectedFramebuffer(&connection, [=](auto controller) {
-                    int refresh = inboundMessage.refreshMode;
-                    if(refresh > 4 || refresh < 0) {
-                        CERR << "The client tried to set refresh mode to an undefined value!" << std::endl;
-                        return RESP_ERR;
-                    }
-                    QMetaObject::invokeMethod(controller, [controller, refresh]() {
-                        controller->setRefreshMode(refresh);
-                    });
-                    safetyWaitForEventLoopToCatchUp();
-                    return RESP_OK;
+            case MESSAGE_SET_REFRESH_MODE: {
+                int refresh = inboundMessage.refreshMode;
+                if(refresh > 4 || refresh < 0) {
+                    CERR << "The client tried to set refresh mode to an undefined value!" << std::endl;
+                    status = RESP_ERR;
+                    break;
+                }
+                status = runOnGUIThreadAndWait(&connection, [refresh](FBController *controller) {
+                    controller->setRefreshMode(refresh);
                 });
                 break;
+            }
             case MESSAGE_REQUEST_FULL_REFRESH:
-                status = invokeOnConnectedFramebuffer(&connection, [=](auto controller) {
-                    QMetaObject::invokeMethod(controller, [controller]() {
-                        emit controller->requestFullRefresh();
-                    });
-                    safetyWaitForEventLoopToCatchUp();
-                    return RESP_OK;
+                status = runOnGUIThreadAndWait(&connection, [](FBController *controller) {
+                    emit controller->requestFullRefresh();
                 });
                 break;
             default:
@@ -378,38 +391,26 @@ static void managementClientThread(int incomingFD) {
             // The client that died was associated with a framebuffer!
             QPointer<FBController> controller = qtfb::management::framebuffers[connection.fbKey];
             if(!controller.isNull()) {
-                // Disassociate
-                while(controller->isMidPaint) {
-                    usleep(1000);
-                    if(controller.isNull()) {
-                        // The controller had been removed as we were waiting for the repaint to stop
-                        goto continueDeletion;
-                    }
-                }
-
-                controller->associateSHM(NULL);
+                // Disassociate. This is only queued: the GUI thread may be painting or handling a touch right now.
+                // The controller has its own reference to the memory, and drops it when it gets to this.
+                controller->associateSHM(nullptr);
                 CERR << "Disassociating framebuffer " << connection.fbKey << std::endl;
             }
         }
     }
 
-    continueDeletion:
-
     CERR << "Closing client socket " << incomingFD << std::endl;
     close(incomingFD);
-    if(backendToKill != NULL) delete backendToKill;
+    delete backendToKill;
 }
 
-qtfb::management::ClientBackend::~ClientBackend() {
-    delete image;
-    if(shm != NULL) {
-        munmap(shm, shmSize);
+qtfb::SharedFramebuffer::~SharedFramebuffer() {
+    image = QImage();
+    if(shm != nullptr) {
+        munmap(shm, size);
     }
-    if(translationShm != NULL){
-        delete[] translationShm;
-    }
-    if(shmKey != -1) {
-        FORMAT_SHM(shmName, shmKey);
+    if(key != -1) {
+        FORMAT_SHM(shmName, key);
         shm_unlink(shmName);
     }
 }
